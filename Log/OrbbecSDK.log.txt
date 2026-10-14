@@ -1,0 +1,9 @@
+[10/13 23:56:16.665039][info][14232][HostTimestampProvider.cpp:36] Update clock type to: realtime(0)
+[10/13 23:56:16.680333][info][14232][DeviceManager.cpp:25] Current found device(s): (0)
+[10/13 23:56:16.680354][info][14232][DeviceManager.cpp:463] Enable net device enumeration: true
+[10/13 23:56:17.715529][info][14232][DeviceManager.cpp:25] Current device(s) list: (0)
+[10/13 23:56:17.715566][warning][14232][ObException.cpp:32] A unrecoverable_exception has occurred!
+ - where: Pipeline.cpp(22)
+ - msg: No device found
+ - type: CAMERA_DISCONNECTED
+ - status: 112
