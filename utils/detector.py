@@ -185,13 +185,12 @@ class ObjectDetector:
         return float(np.median(valid)) / 1000.0
 
     def _focal_length(self, frame_width):
-        """البعد البؤري بالبكسل: من المعايرة إذا موجودة، وإلا من زاوية الرؤية"""
+        
         if self.focal_px:
             return self.focal_px
         return (frame_width / 2) / np.tan(np.radians(self.hfov_deg) / 2)
 
     def _estimate_distance(self, cls_name, box, frame_shape, default=1.5):
-        """تقدير المسافة (متر) من حجم الصندوق: المسافة = (الحجم الحقيقي × البعد البؤري) / حجم الصندوق بالبكسل"""
         x1, y1, x2, y2 = box
         h_img, w_img = frame_shape[:2]
         f = self._focal_length(w_img)
@@ -236,10 +235,10 @@ class ObjectDetector:
                 box_center_y = (y1 + y2) // 2
 
                 if self.pipeline is not None:
-                    # عمق حقيقي من كاميرا Orbbec
+                    
                     distance_meters = self._distance_at(depth_array, box_center_x, box_center_y)
                 else:
-                    # تقدير من حجم الصندوق (كاميرا عادية)
+                    
                     distance_meters = self._estimate_distance(
                         cls_name, (x1, y1, x2, y2), frame.shape)
 
@@ -271,7 +270,6 @@ class ObjectDetector:
 
         return frame, closest_obj
 
-    # ------------------------------------------------------------------
     def release(self):
         if self.pipeline is not None:
             try:
