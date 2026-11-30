@@ -1,6 +1,6 @@
 import re
-import time
 import threading
+import time
 import traceback
 from collections import deque
 
@@ -10,28 +10,18 @@ import pygame
 
 
 class ReaderMode:
-    """وضع قراءة النصوص (OCR) كامل بكلاس واحد.
-
-    بياخد إطار بشكل دوري، بيجمّده، بيقرا أقرب نص فيه، وبيحكيه.
-    نموذج EasyOCR بينحمّل أول مرة بتدخلي فيها الوضع (مش عند تشغيل البرنامج)،
-    فوضع الكشف بيشتغل حتى لو نماذج الـ OCR لسا ما نزلت.
-
-    الاستخدام:
-        reader = ReaderMode(detector)
-        reader.start()                        # دخول الوضع (بترجّع False إذا فشل تحميل الـ OCR)
-        shown = reader.update(frame, depth)   # كل إطار (بترجّع الصورة المرسومة)
-        reader.capture_now()                  # التقاط وقراءة فوراً
-        reader.stop()                         # خروج
-    """
+    """وضع قراءة النصوص (OCR) كامل بكلاس واحد مع دعم CPU الصريح وتبديل اللغات."""
 
     def __init__(self, detector,
-                 languages=('ar', 'en'),
-                 min_conf=0.4,      # أقل ثقة مقبولة للنص
-                 interval_sec=30,   # كل كم ثانية يلتقط تلقائياً
-                 retry_sec=3,       # إذا ما لقى نص، يعيد بعد كم ثانية
-                 hold_sec=2,        # مدة بقاء الصورة مجمّدة بعد النتيجة
-                 buffer_size=5,     # عدد الإطارات الأخيرة لاختيار الأوضح
-                 min_frames=3):     # أقل عدد إطارات قبل الالتقاط
+                 languages=('en',),
+                 min_conf=0.4,
+                 interval_sec=30,
+                 retry_sec=3,
+                 hold_sec=2,
+                 buffer_size=4,
+                 min_frames=2,
+                 ocr_max_width=480,
+                 use_gpu=False):
         self.detector = detector
         self.languages = list(languages)
         self.min_conf = min_conf
@@ -39,11 +29,14 @@ class ReaderMode:
         self.retry_sec = retry_sec
         self.hold_sec = hold_sec
         self.min_frames = min_frames
+        self.ocr_max_width = ocr_max_width
+        self.use_gpu = bool(use_gpu)
 
         self.active = False
-        self._ocr = None                     # EasyOCR (بينحمّل لاحقاً)
-        self._buffer = deque(maxlen=buffer_size)   # (وضوح، صورة، عمق)
-        self._sub = 'live'          # 'live' = انتظار الالتقاط | 'busy' = صورة مجمّدة
+        self._ocr = None
+        self._ocr_lock = threading.Lock()
+        self._buffer = deque(maxlen=buffer_size)
+        self._sub = 'live'
         self._next_capture = 0.0
         self._hold_until = None
         self._frozen_img = None
@@ -51,16 +44,31 @@ class ReaderMode:
         self._last_text = None
         self._force_capture = False
 
-    # ================== التحكم بالوضع ==================
+    def set_languages(self, languages):
+        """تبديل لغات القراءة وإعادة تهيئة نموذج OCR عند الحاجة."""
+        new_langs = list(languages)
+        if new_langs == self.languages and self._ocr is not None:
+            return True
+
+        print(f"تغيير لغات القراءة إلى: {new_langs}")
+        with self._ocr_lock:
+            self.languages = new_langs
+            self._ocr = None
+            self._last_text = None
+
+        if self.active:
+            return self._load_ocr()
+        return True
+
     def start(self):
-        """دخول الوضع. بترجّع True إذا نجح، و False إذا الـ OCR ما قدر يتحمّل."""
         if not self._load_ocr():
             return False
         self.active = True
         self._reset()
-        self._next_capture = 0.0          # التقاط فوري أول ما يتجمّع كم إطار
+        self._next_capture = 0.0
         self._stop_audio()
-        print("دخلنا وضع قراءة النصوص")
+        langs_str = "+".join(self.languages)
+        print(f"دخلنا وضع قراءة النصوص (CPU | اللغات: {langs_str})")
         return True
 
     def stop(self):
@@ -70,30 +78,30 @@ class ReaderMode:
         print("رجعنا لوضع الكشف")
 
     def capture_now(self):
-        """التقاط وقراءة فورية (بتقرا حتى لو نفس النص)"""
         if self.active and self._sub == 'live':
             self._force_capture = True
 
-    # ================== كل إطار ==================
     def update(self, frame, depth_array):
-        """بتنادي عليها كل إطار وهو بوضع القراءة. بترجّع الصورة اللي لازم تنعرض."""
         now = time.time()
 
         if self._sub == 'live':
             self._buffer.append((self._sharpness(frame), frame.copy(), depth_array.copy()))
             shown = frame.copy()
             remaining = max(0, int(self._next_capture - now))
-            self._draw_status(shown, f"READER MODE | next in {remaining}s | 'r' now, '1' detector")
+            langs_str = "+".join(self.languages)
+            self._draw_status(
+                shown,
+                f"READER [{langs_str}] | next {remaining}s | 'r' now, 'l' lang, '1' detector",
+            )
 
             ready = len(self._buffer) >= self.min_frames
             if ready and (self._force_capture or now >= self._next_capture):
                 self._start_capture()
             return shown
 
-        # busy: الصورة مجمّدة
         shown = self._frozen_img.copy()
         if not self._state['done']:
-            self._draw_status(shown, "Reading text...")
+            self._draw_status(shown, "Reading text (CPU)...")
             return shown
 
         result = self._state['result']
@@ -113,12 +121,10 @@ class ReaderMode:
             self._buffer.clear()
         return shown
 
-    # ================== الالتقاط والقراءة ==================
     def _start_capture(self):
         manual = self._force_capture
         self._force_capture = False
 
-        # نختار الأوضح من آخر الإطارات
         _, img, depth = max(self._buffer, key=lambda b: b[0])
         self._frozen_img = img
         self._state = {'result': None, 'done': False}
@@ -132,23 +138,22 @@ class ReaderMode:
         ).start()
 
     def _read_job(self, frame, depth_array, state, manual):
-        """بتشتغل بخيط منفصل على الصورة المجمّدة"""
         try:
             result = self._read_nearest(
-                frame, depth_array,
-                use_real_depth=(self.detector.pipeline is not None))
+                frame,
+                depth_array,
+                use_real_depth=(self.detector.pipeline is not None),
+            )
             state['result'] = result
             state['done'] = True
 
             if result is None:
                 print("ما لقيت نص واضح")
-                # بالقراءة التلقائية بنسكت، وبنحكي بس إذا ضغطتي الزر
                 msg, lang, speak = "No text found", "en", manual
             else:
                 text = result['text']
                 print(f"النص: {text}")
                 msg, lang = text, result['lang']
-                # التلقائية ما بتعيد نفس النص، واليدوية بتقراه دايماً
                 speak = manual or text != self._last_text
                 self._last_text = text
 
@@ -163,31 +168,50 @@ class ReaderMode:
             state['result'] = None
             state['done'] = True
 
-    # ================== الـ OCR ==================
     def _load_ocr(self):
-        if self._ocr is not None:
-            return True
-        try:
-            import easyocr  # استيراد هون عشان ما يبطّئ البرنامج إذا ما انستخدم
-            print("جاري تحميل نموذج قراءة النصوص (أول مرة بينزّل ملفات)...")
-            self._ocr = easyocr.Reader(self.languages, gpu=(self.detector.device == 'cuda'))
-            return True
-        except Exception as e:
-            print(f"ما قدرت أحمّل نموذج قراءة النصوص: {e}")
-            print("تأكدي من الإنترنت ومن تنزيل النماذج، وضل وضع الكشف شغّال.")
-            return False
+        with self._ocr_lock:
+            if self._ocr is not None:
+                return True
+            try:
+                import easyocr
+                device_label = "GPU" if self.use_gpu else "CPU"
+                print(f"جاري تحميل نموذج قراءة النصوص ({device_label} | اللغات: {self.languages})...")
+                self._ocr = easyocr.Reader(
+                    self.languages,
+                    gpu=self.use_gpu,
+                    verbose=False,
+                )
+                return True
+            except Exception as e:
+                print(f"ما قدرت أحمّل نموذج قراءة النصوص: {e}")
+                print("تأكد من الإنترنت ومن تنزيل النماذج، وضل وضع الكشف شغّال.")
+                return False
 
     def _read_nearest(self, frame, depth_array=None, use_real_depth=False):
-        """بترجع {'text', 'lang', 'dist', 'boxes'} لأقرب نص، أو None إذا ما لقت نص"""
-        results = self._ocr.readtext(frame)
+        with self._ocr_lock:
+            if self._ocr is None:
+                return None
+
+            h_orig, w_orig = frame.shape[:2]
+            scale = 1.0
+            ocr_input = frame
+
+            if self.ocr_max_width and w_orig > self.ocr_max_width:
+                scale = self.ocr_max_width / float(w_orig)
+                new_h = max(1, int(h_orig * scale))
+                ocr_input = cv2.resize(frame, (self.ocr_max_width, new_h), interpolation=cv2.INTER_AREA)
+
+            results = self._ocr.readtext(ocr_input)
+
+        inv_scale = 1.0 / scale
 
         items = []
         for box, text, conf in results:
             text = text.strip()
             if conf < self.min_conf or not text:
                 continue
-            xs = [p[0] for p in box]
-            ys = [p[1] for p in box]
+            xs = [p[0] * inv_scale for p in box]
+            ys = [p[1] * inv_scale for p in box]
             x1, x2, y1, y2 = int(min(xs)), int(max(xs)), int(min(ys)), int(max(ys))
             dist = None
             if use_real_depth and depth_array is not None:
@@ -200,28 +224,28 @@ class ReaderMode:
         if not items:
             return None
 
-        # اختيار النصوص الأقرب
         with_dist = [i for i in items if i['dist'] is not None]
         if with_dist:
             nearest = min(i['dist'] for i in with_dist)
             selected = [i for i in with_dist if i['dist'] <= nearest + 0.5]
             dist_out = nearest
         else:
-            # بدون عمق: النص الأكبر بالصورة هو الأقرب غالباً
             max_area = max(i['area'] for i in items)
             selected = [i for i in items if i['area'] >= 0.3 * max_area]
             dist_out = None
 
-        # ترتيب القراءة: من فوق لتحت، وضمن السطر يمين->يسار للعربي وشمال->يمين للإنجليزي
         is_arabic = self._detect_lang(' '.join(i['text'] for i in selected)) == 'ar'
         selected.sort(key=lambda i: (round(i['y1'] / 30), -i['x1'] if is_arabic else i['x1']))
 
         full_text = ' '.join(i['text'] for i in selected)
         boxes = [(i['x1'], i['y1'], i['x2'], i['y2']) for i in selected]
-        return {'text': full_text, 'lang': self._detect_lang(full_text),
-                'dist': dist_out, 'boxes': boxes}
+        return {
+            'text': full_text,
+            'lang': self._detect_lang(full_text),
+            'dist': dist_out,
+            'boxes': boxes,
+        }
 
-    # ================== أدوات مساعدة ==================
     def _reset(self):
         self._buffer.clear()
         self._sub = 'live'
@@ -231,12 +255,10 @@ class ReaderMode:
 
     @staticmethod
     def _detect_lang(text):
-        """عربي إذا في حروف عربية، وإلا إنجليزي"""
         return 'ar' if re.search(r'[\u0600-\u06FF]', text) else 'en'
 
     @staticmethod
     def _box_distance(depth_array, x1, y1, x2, y2):
-        """وسيط المسافة (متر) داخل صندوق النص من خريطة العمق"""
         h, w = depth_array.shape
         x1, x2 = max(x1, 0), min(x2, w)
         y1, y2 = max(y1, 0), min(y2, h)
@@ -255,7 +277,6 @@ class ReaderMode:
 
     @staticmethod
     def _sharpness(img):
-        """درجة الوضوح: كل ما كبرت الصورة أوضح (أقل اهتزاز)"""
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         return cv2.Laplacian(gray, cv2.CV_64F).var()
 
