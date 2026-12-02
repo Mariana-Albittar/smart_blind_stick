@@ -196,7 +196,7 @@ SERIAL_PORT = None
 BAUD_RATE = 9600
 
 # None يبحث تلقائياً في الفهارس [0, 1, 2]، أو ضع رقماً محدداً مثل 1 إذا أردت فرضه
-COLOR_CAM_INDEX = None
+COLOR_CAM_INDEX = 1
 USE_DEPTH = False
 
 # إعدادات الأداء على CPU
