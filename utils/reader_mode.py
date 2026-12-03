@@ -68,7 +68,8 @@ class ReaderMode:
         self._next_capture = 0.0
         self._stop_audio()
         langs_str = "+".join(self.languages)
-        print(f"دخلنا وضع قراءة النصوص (CPU | اللغات: {langs_str})")
+        device_label = "GPU" if self.use_gpu else "CPU"
+        print(f"دخلنا وضع قراءة النصوص ({device_label} | اللغات: {langs_str})")
         return True
 
     def stop(self):

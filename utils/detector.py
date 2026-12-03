@@ -29,13 +29,16 @@ PERSON_WIDTH_M = 0.5
 
 class ObjectDetector:
     def __init__(self, model_path='yolov8n.pt', color_cam_index=None, use_depth=True,
-                 hfov_deg=70.0, focal_px=None, imgsz=416, use_gpu=False):
+                 hfov_deg=70.0, focal_px=None, imgsz=416, use_gpu=False,
+                 speaker_volume=0.65):
         print("جاري تهيئة الكاشف...")
         self.hfov_deg = hfov_deg
         self.focal_px = focal_px
         self.imgsz = imgsz
         self.use_gpu = bool(use_gpu)
+        self.speaker_volume = max(0.0, min(1.0, float(speaker_volume)))
         self._speech_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         self._mixer_ready = False
 
         # --- كاميرا الألوان ---
@@ -109,11 +112,15 @@ class ObjectDetector:
         self.model.to(self.device)
         print(f"YOLO يعمل على: {self.device} (imgsz={self.imgsz})")
 
-        # --- الصوت ---
+        # --- الصوت (معدل ومهيأ لتوافق I2S / MAX98357A) ---
+                # --- الصوت (معدل ومهيأ لتوافق I2S / MAX98357A) ---
         self.last_spoken_time = 0
         self.is_speaking = False
+        if platform.system() == "Linux":
+            os.environ.setdefault("SDL_AUDIODRIVER", "alsa")
+            os.environ.setdefault("AUDIODEV", "hw:0,0")
         try:
-            pygame.mixer.init()
+            pygame.mixer.init(frequency=24000, size=-16, channels=2, buffer=2048)
             self._mixer_ready = True
         except Exception as e:
             print(f"تحذير: تعذر تهيئة نظام الصوت ({e}).")
@@ -135,6 +142,12 @@ class ObjectDetector:
             self.model.to(self.device)
         print(f"تم ضبط جهاز YOLO على: {self.device}")
         return self.device
+
+    def set_volume(self, volume):
+        """ضبط مستوى الصوت بين 0.0 و 1.0."""
+        self.speaker_volume = max(0.0, min(1.0, float(volume)))
+        if self._mixer_ready and pygame.mixer.get_init():
+            pygame.mixer.music.set_volume(self.speaker_volume)
 
     def _get_depth(self):
         if self.pipeline is None:
@@ -170,9 +183,13 @@ class ObjectDetector:
         return True, frame, depth_array
 
     def speak_text(self, text, lang="en"):
-        if not self._mixer_ready or self.is_speaking:
+        if not self._mixer_ready:
             return
-        self.is_speaking = True
+
+        with self._state_lock:
+            if self.is_speaking:
+                return
+            self.is_speaking = True
 
         def _play():
             tmp_file = tempfile.NamedTemporaryFile(suffix=".mp3", delete=False)
@@ -184,6 +201,7 @@ class ObjectDetector:
                     tts.save(filename)
 
                     pygame.mixer.music.load(filename)
+                    pygame.mixer.music.set_volume(self.speaker_volume)
                     pygame.mixer.music.play()
                     clock = pygame.time.Clock()
                     while pygame.mixer.music.get_busy():
@@ -197,7 +215,8 @@ class ObjectDetector:
                         os.remove(filename)
                     except OSError:
                         pass
-                self.is_speaking = False
+                with self._state_lock:
+                    self.is_speaking = False
 
         threading.Thread(target=_play, daemon=True).start()
 
