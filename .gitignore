@@ -218,3 +218,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Personal face images and face database
+face_dataset/
+data/known_faces.json
