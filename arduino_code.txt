@@ -1,0 +1,263 @@
+#include <Wire.h>
+#include "Adafruit_VL53L0X.h"
+
+Adafruit_VL53L0X lox = Adafruit_VL53L0X();
+
+// 1. تعريف المنافذ
+const int waterSensorPin = A0; // حساس كشف برك المياه (أساسي دائم)
+const int btnFacePin     = 2;  // زر 1: تشغيل/إيقاف Face Recognition
+const int btnOcrPin      = 3;  // زر 2: تشغيل/إيقاف قراءة النصوص
+const int btnPotholePin  = 4;  // زر 3: تشغيل/إيقاف اكتشاف الحفرة
+const int vibePin        = 8;  // محرك الاهتزاز
+
+// 2. عتبات القياس (عدّلي GROUND_NORMAL_CM حسب قياسك الفعلي على الأرض المستوية)
+const int GROUND_NORMAL_CM = 17; // المسافة الطبيعية للحساس إلى الأرض المستوية عند المشي
+const int POTHOLE_CM       = GROUND_NORMAL_CM + 25; // حفرة: أبعد بوضوح من الأرض
+const int STEP_UP_CM       = GROUND_NORMAL_CM - 15; // عائق/رصيف: أقرب بوضوح من الأرض
+const int WATER_THRESHOLD  = 150; // تجاوز هذا الرقم = ملامسة المياه
+
+// 3. حالات الأوضاع (مطابقة لـ main.py)
+bool faceEnabled    = false;
+bool ocrEnabled     = false;
+bool potholeEnabled = false;
+
+// عدّادات الفلترة (3 قراءات متتالية لتأكيد الخطر)
+byte obstacleStreak = 0;
+byte potholeStreak  = 0;
+const byte REQUIRED_STREAK = 3;
+
+// متغيرات منع الارتداد (Debounce) لكل زر
+int lastFaceState    = HIGH;
+int lastOcrState     = HIGH;
+int lastPotholeState = HIGH;
+
+unsigned long lastFaceDebounce    = 0;
+unsigned long lastOcrDebounce     = 0;
+unsigned long lastPotholeDebounce = 0;
+const unsigned long debounceDelay = 200;
+
+unsigned long lastPrintTime   = 0;
+unsigned long lastDetailsTime = 0;
+const unsigned long detailsIntervalMs = 1000; // إرسال التفاصيل كل 1000 مللي ثانية لتقليل الضغط على السيريال
+
+void checkButtons() {
+  unsigned long now = millis();
+
+  // --- 1. فحص زر Face Recognition (Pin 2) ---
+  int faceReading = digitalRead(btnFacePin);
+  if (faceReading == LOW && lastFaceState == HIGH && (now - lastFaceDebounce) > debounceDelay) {
+    lastFaceDebounce = now;
+    faceEnabled = !faceEnabled;
+    Serial.println(faceEnabled ? F("FACE_ON") : F("FACE_OFF"));
+  }
+  lastFaceState = faceReading;
+
+  // --- 2. فحص زر قراءة النصوص OCR (Pin 3) ---
+  int ocrReading = digitalRead(btnOcrPin);
+  if (ocrReading == LOW && lastOcrState == HIGH && (now - lastOcrDebounce) > debounceDelay) {
+    lastOcrDebounce = now;
+    ocrEnabled = !ocrEnabled;
+    Serial.println(ocrEnabled ? F("OCR_ON") : F("OCR_OFF"));
+  }
+  lastOcrState = ocrReading;
+
+  // --- 3. فحص زر اكتشاف الحفرة (Pin 4) ---
+  int potholeReading = digitalRead(btnPotholePin);
+  if (potholeReading == LOW && lastPotholeState == HIGH && (now - lastPotholeDebounce) > debounceDelay) {
+    lastPotholeDebounce = now;
+    potholeEnabled = !potholeEnabled;
+    Serial.println(potholeEnabled ? F("POTHOLE_ON") : F("POTHOLE_OFF"));
+  }
+  lastPotholeState = potholeReading;
+}
+
+void delayWithButtonCheck(unsigned long ms) {
+  unsigned long start = millis();
+  while (millis() - start < ms) {
+    checkButtons();
+    delay(5);
+  }
+}
+
+void vibeToggleFeedback(bool isOn) {
+  if (isOn) {
+    digitalWrite(vibePin, HIGH);
+    delayWithButtonCheck(120);
+    digitalWrite(vibePin, LOW);
+  } else {
+    for (int i = 0; i < 2; i++) {
+      digitalWrite(vibePin, HIGH);
+      delayWithButtonCheck(70);
+      digitalWrite(vibePin, LOW);
+      delayWithButtonCheck(70);
+    }
+  }
+}
+
+// 1. هزة بركة الماء: طويلة ومستمرة
+void vibeAlertWater() {
+  digitalWrite(vibePin, HIGH);
+  delayWithButtonCheck(350);
+  digitalWrite(vibePin, LOW);
+  delayWithButtonCheck(120);
+}
+
+// 2. هزة الحفرة: رعشة سريعة ومتقطعة
+void vibeAlertPothole() {
+  for (int i = 0; i < 4; i++) {
+    digitalWrite(vibePin, HIGH);
+    delayWithButtonCheck(50);
+    digitalWrite(vibePin, LOW);
+    delayWithButtonCheck(45);
+  }
+}
+
+// 3. هزة العائق / صعود الرصيف: نبضتان متباعدتان
+void vibeAlertStepUp() {
+  digitalWrite(vibePin, HIGH);
+  delayWithButtonCheck(140);
+  digitalWrite(vibePin, LOW);
+  delayWithButtonCheck(100);
+
+  digitalWrite(vibePin, HIGH);
+  delayWithButtonCheck(140);
+  digitalWrite(vibePin, LOW);
+  delayWithButtonCheck(250);
+}
+
+void printFullDetails(int waterValue, int distanceCm, bool validDistance,
+                      bool isWater, bool isPothole, bool isObstacle) {
+  Serial.print(F("[DETAILS] Water="));
+  Serial.print(waterValue);
+  Serial.print(F(" ("));
+  Serial.print(isWater ? F("WET") : F("DRY"));
+  Serial.print(F(") | Dist="));
+  if (validDistance) {
+    Serial.print(distanceCm);
+    Serial.print(F("cm"));
+  } else {
+    Serial.print(F("INVALID"));
+  }
+  Serial.print(F(" | PotholeStreak="));
+  Serial.print(potholeStreak);
+  Serial.print(F("/"));
+  Serial.print(REQUIRED_STREAK);
+  Serial.print(F(" | ObsStreak="));
+  Serial.print(obstacleStreak);
+  Serial.print(F("/"));
+  Serial.print(REQUIRED_STREAK);
+  Serial.print(F(" | Flags[W:"));
+  Serial.print(isWater ? 1 : 0);
+  Serial.print(F(",P:"));
+  Serial.print(isPothole ? 1 : 0);
+  Serial.print(F(",O:"));
+  Serial.print(isObstacle ? 1 : 0);
+  Serial.print(F("] | Modes[FACE:"));
+  Serial.print(faceEnabled ? F("ON") : F("OFF"));
+  Serial.print(F(",OCR:"));
+  Serial.print(ocrEnabled ? F("ON") : F("OFF"));
+  Serial.print(F(",POT:"));
+  Serial.print(potholeEnabled ? F("ON") : F("OFF"));
+  Serial.println(F("]"));
+}
+
+void setup() {
+  Serial.begin(9600);
+  Wire.begin();
+
+  pinMode(btnFacePin, INPUT_PULLUP);
+  pinMode(btnOcrPin, INPUT_PULLUP);
+  pinMode(btnPotholePin, INPUT_PULLUP);
+  pinMode(vibePin, OUTPUT);
+  digitalWrite(vibePin, LOW);
+
+  if (!lox.begin()) {
+    Serial.println(F("VL53L0X_INIT_FAILED"));
+  } else {
+    Serial.println(F("VL53L0X_READY"));
+  }
+
+  Serial.print(F("CONFIG | GroundNormal="));
+  Serial.print(GROUND_NORMAL_CM);
+  Serial.print(F("cm | Pothole>="));
+  Serial.print(POTHOLE_CM);
+  Serial.print(F("cm | Obstacle<="));
+  Serial.print(STEP_UP_CM);
+  Serial.print(F("cm | WaterThresh="));
+  Serial.println(WATER_THRESHOLD);
+
+  // اهتزاز مزدوج عند بدء التشغيل
+  digitalWrite(vibePin, HIGH);
+  delay(120);
+  digitalWrite(vibePin, LOW);
+  delay(100);
+  digitalWrite(vibePin, HIGH);
+  delay(120);
+  digitalWrite(vibePin, LOW);
+
+  Serial.println(F("SYSTEM_READY"));
+}
+
+void loop() {
+  unsigned long now = millis();
+
+  // فحص الأزرار في بداية الحلقة وأثناء أي انتظار اهتزاز
+  checkButtons();
+
+  // --- 4. قراءة الحساسات ---
+  int waterValue = analogRead(waterSensorPin);
+
+  VL53L0X_RangingMeasurementData_t measure;
+  lox.rangingTest(&measure, false);
+
+  int distanceCm = -1;
+  bool validDistance = (measure.RangeStatus != 4);
+  if (validDistance) {
+    distanceCm = measure.RangeMilliMeter / 10;
+  }
+
+  bool isWater    = (waterValue > WATER_THRESHOLD);
+  bool isPothole  = (potholeEnabled && (!validDistance || distanceCm >= POTHOLE_CM));
+  bool isObstacle = (validDistance && distanceCm > 0 && distanceCm <= STEP_UP_CM);
+
+  if (isPothole) {
+    potholeStreak++;
+    obstacleStreak = 0;
+  } else if (isObstacle) {
+    obstacleStreak++;
+    potholeStreak = 0;
+  } else {
+    potholeStreak = 0;
+    obstacleStreak = 0;
+  }
+
+  // طباعة التفاصيل الكاملة بشكل دوري
+  if (now - lastDetailsTime >= detailsIntervalMs) {
+    lastDetailsTime = now;
+    printFullDetails(waterValue, distanceCm, validDistance, isWater, isPothole, isObstacle);
+  }
+
+  // --- 5. الأولويات والاهتزاز ---
+  if (isWater) {
+    if (now - lastPrintTime > 1500) {
+      Serial.println(F("WATER"));
+      lastPrintTime = now;
+    }
+    vibeAlertWater();
+  } else if (potholeEnabled && potholeStreak >= REQUIRED_STREAK) {
+    if (now - lastPrintTime > 1500) {
+      Serial.println(F("POTHOLE"));
+      lastPrintTime = now;
+    }
+    vibeAlertPothole();
+  } else if (obstacleStreak >= REQUIRED_STREAK) {
+    if (now - lastPrintTime > 1500) {
+      Serial.println(F("OBSTACLE"));
+      lastPrintTime = now;
+    }
+    vibeAlertStepUp();
+  } else {
+    digitalWrite(vibePin, LOW);
+    delayWithButtonCheck(20);
+  }
+}
