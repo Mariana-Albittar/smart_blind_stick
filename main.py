@@ -1,4 +1,3 @@
-
 import os
 import platform
 import time
@@ -70,10 +69,23 @@ FACE_MIN_MATCH_MARGIN = 0.08
 
 
 # ==========================================
-# SERIAL COMMUNICATION
+# SERIAL COMMUNICATION & HELPERS
 # ==========================================
 
-def detect_serial_port(preferred_port=None):
+def resolve_serial_port(preferred_port=None):
+    if os.name == 'nt':
+        ports = list(list_ports.comports())
+        for p in ports:
+            desc = (p.description or "").lower()
+            if (
+                "arduino" in desc
+                or "ch340" in desc
+                or "usb serial" in desc
+                or "acm" in desc
+            ):
+                return p.device
+        if ports:
+            return ports[0].device
 
     if preferred_port:
         return preferred_port
@@ -95,6 +107,28 @@ def detect_serial_port(preferred_port=None):
     return "COM9"
 
 
+def detect_serial_port(preferred_port=None):
+
+    if preferred_port:
+        return preferred_port
+
+    ports = list(list_ports.comports())
+
+    if IS_LINUX:
+
+        for p in ports:
+            if "ttyUSB" in p.device or "ttyACM" in p.device:
+                return p.device
+
+        for candidate in ("/dev/ttyUSB0", "/dev/ttyACM0"):
+            if os.path.exists(candidate):
+                return candidate
+
+        return "/dev/ttyUSB0"
+
+    return resolve_serial_port(preferred_port)
+
+
 def connect_arduino(port, baud):
 
     try:
@@ -114,6 +148,30 @@ def connect_arduino(port, baud):
         return None
 
 
+def set_face_recognition(detector, enabled: bool):
+    """
+    فعّلي أو عطّلي ميزة Face Recognition حسب اسم الخاصية أو الدالة داخل ObjectDetector.
+    عدّلي اسم المتغير/الدالة هنا إذا كان له اسم مختلف في utils/detector.py.
+    """
+    if hasattr(detector, "face_recognition_enabled"):
+        detector.face_recognition_enabled = enabled
+    elif hasattr(detector, "enable_face_recognition"):
+        detector.enable_face_recognition = enabled
+    elif hasattr(detector, "set_face_recognition"):
+        detector.set_face_recognition(enabled)
+    print(f"[Face Recognition]: {'مفعّل (ON)' if enabled else 'متوقف (OFF)'}")
+
+
+def set_pothole_detection(detector, enabled: bool):
+    if hasattr(detector, "pothole_enabled"):
+        detector.pothole_enabled = enabled
+    elif hasattr(detector, "enable_pothole_detection"):
+        detector.enable_pothole_detection = enabled
+    elif hasattr(detector, "set_pothole_enabled"):
+        detector.set_pothole_enabled(enabled)
+    print(f"[Pothole]: {'مفعّل (ON)' if enabled else 'متوقف (OFF)'}")
+
+
 # ==========================================
 # MAIN
 # ==========================================
@@ -128,6 +186,7 @@ def main():
     face_mode = None
 
     current_mode = None
+    pothole_enabled = False  # تتبع حالة زر الحفرة القادمة من الأردوينو
 
     headless_mode = HEADLESS_MODE
 
@@ -328,8 +387,34 @@ def main():
 
                     print(f"[Arduino]: {arduino_msg}")
 
+                    if arduino_msg == "FACE_ON":
+                        set_face_recognition(detector, True)
+                        switch_mode('face')
+
+                    elif arduino_msg == "FACE_OFF":
+                        set_face_recognition(detector, False)
+                        if current_mode == 'face':
+                            switch_mode('detector')
+
+                    elif arduino_msg == "OCR_ON":
+                        switch_mode('reader')
+                        if current_mode == 'reader':
+                            reader.capture_now()
+
+                    elif arduino_msg == "OCR_OFF":
+                        if current_mode == 'reader':
+                            switch_mode('detector')
+
+                    elif arduino_msg == "POTHOLE_ON":
+                        pothole_enabled = True
+                        set_pothole_detection(detector, True)
+
+                    elif arduino_msg == "POTHOLE_OFF":
+                        pothole_enabled = False
+                        set_pothole_detection(detector, False)
+
                     # Capture text
-                    if arduino_msg == "CAPTURE":
+                    elif arduino_msg == "CAPTURE":
 
                         switch_mode('reader')
 
@@ -462,9 +547,11 @@ def main():
 
                     if current_mode == 'reader':
 
+                        current_langs = tuple(reader.languages)
+
                         new_langs = (
                             ('ar', 'en')
-                            if reader.languages == ['en']
+                            if current_langs == ('en',)
                             else ('en',)
                         )
 
