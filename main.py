@@ -34,7 +34,7 @@ SERIAL_PORT = None
 BAUD_RATE = 9600
 
 # Camera settings
-COLOR_CAM_INDEX = 1
+COLOR_CAM_INDEX = 0
 USE_DEPTH = False
 
 # CPU performance settings
@@ -63,6 +63,10 @@ LANG_TOGGLE_KEY = 'l'
 
 # OCR settings
 READ_INTERVAL_SEC = 30
+
+# Face recognition settings
+FACE_THRESHOLD = 0.55
+FACE_MIN_MATCH_MARGIN = 0.08
 
 
 # ==========================================
@@ -125,7 +129,6 @@ def main():
 
     current_mode = None
 
-    # Use a local variable to avoid scope problems.
     headless_mode = HEADLESS_MODE
 
     try:
@@ -169,9 +172,29 @@ def main():
         # 4. Face Recognition
         # ----------------------------------
 
-        # Face recognition is initialized only
-        # when entering face recognition mode.
+        # Initialized only when entering face mode.
         face_mode = None
+
+
+        # ==================================
+        # MODE VOICE ANNOUNCEMENT
+        # ==================================
+
+        def announce_mode(mode):
+
+            messages = {
+                "detector": "Object detection mode activated.",
+                "reader": "Text reading mode activated.",
+                "face": "Face recognition mode activated."
+            }
+
+            message = messages.get(mode)
+
+            if message:
+                detector.speak_text(
+                    message,
+                    lang="en"
+                )
 
 
         # ==================================
@@ -200,6 +223,8 @@ def main():
 
                 print("\n[MODE] Object Detection")
 
+                announce_mode('detector')
+
                 return True
 
 
@@ -220,6 +245,8 @@ def main():
                 current_mode = 'reader'
 
                 print("\n[MODE] Text Recognition")
+
+                announce_mode('reader')
 
                 return True
 
@@ -246,7 +273,8 @@ def main():
                             database_path=(
                                 BASE_DIR / "data" / "known_faces.json"
                             ),
-                            threshold=0.363,
+                            threshold=FACE_THRESHOLD,
+                            min_match_margin=FACE_MIN_MATCH_MARGIN,
                             process_every_n_frames=3,
                             announce_cooldown=3,
                         )
@@ -254,6 +282,8 @@ def main():
                     current_mode = 'face'
 
                     print("\n[MODE] Face Recognition")
+
+                    announce_mode('face')
 
                     return True
 

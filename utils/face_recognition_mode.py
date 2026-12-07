@@ -14,7 +14,8 @@ class FaceRecognitionMode:
         detector,
         model_dir=None,
         database_path=None,
-        threshold=0.363,
+        threshold=0.55,
+        min_match_margin=0.08,
         process_every_n_frames=3,
         announce_cooldown=3
     ):
@@ -36,19 +37,15 @@ class FaceRecognitionMode:
         model_dir = Path(model_dir)
         database_path = Path(database_path)
 
-        yunet_path = (
-            model_dir / "face_detection_yunet_2023mar.onnx"
-        )
-
-        sface_path = (
-            model_dir / "face_recognition_sface_2021dec.onnx"
-        )
+        yunet_path = model_dir / "face_detection_yunet_2023mar.onnx"
+        sface_path = model_dir / "face_recognition_sface_2021dec.onnx"
 
         # =========================
         # Settings
         # =========================
 
-        self.threshold = threshold
+        self.threshold = float(threshold)
+        self.min_match_margin = float(min_match_margin)
 
         self.process_every_n_frames = max(
             1, process_every_n_frames
@@ -142,13 +139,15 @@ class FaceRecognitionMode:
             self.known_faces[name] = embedding
 
         if not self.known_faces:
-            raise ValueError(
-                "Face database is empty."
-            )
+            raise ValueError("Face database is empty.")
 
         print(
             f"Face recognition ready. "
             f"Registered people: {len(self.known_faces)}"
+        )
+
+        print(
+            f"Recognition threshold: {self.threshold:.2f}"
         )
 
     # =====================================
@@ -180,8 +179,7 @@ class FaceRecognitionMode:
 
     def recognize(self, feature):
 
-        best_name = "UNKNOWN"
-        best_score = -1.0
+        scores = []
 
         for name, known_embedding in self.known_faces.items():
 
@@ -191,13 +189,39 @@ class FaceRecognitionMode:
                 cv2.FaceRecognizerSF_FR_COSINE
             )
 
-            if score > best_score:
+            scores.append((name, float(score)))
 
-                best_score = float(score)
-                best_name = name
+        if not scores:
+            return "UNKNOWN", -1.0
 
+        # Sort from highest similarity to lowest.
+        scores.sort(
+            key=lambda item: item[1],
+            reverse=True
+        )
+
+        best_name, best_score = scores[0]
+
+        second_score = (
+            scores[1][1]
+            if len(scores) > 1
+            else None
+        )
+
+        # Condition 1:
+        # Best similarity must pass the threshold.
         if best_score < self.threshold:
             return "UNKNOWN", best_score
+
+        # Condition 2:
+        # If the two best matches are too close,
+        # the identity is ambiguous.
+        if second_score is not None:
+
+            margin = best_score - second_score
+
+            if margin < self.min_match_margin:
+                return "UNKNOWN", best_score
 
         return best_name, best_score
 
@@ -209,32 +233,34 @@ class FaceRecognitionMode:
 
         now = time.time()
 
-        if person_name == "UNKNOWN":
-            return
-
+        # Do not repeat the same announcement.
         if person_name == self.last_announced:
             return
 
+        # Avoid announcements too close together.
         if now - self.last_announcement_time < self.announce_cooldown:
             return
 
         if self.detector.is_speaking:
             return
 
-        # Get the pronunciation of the recognized person.
-        person = self.people.get(
-            person_name,
-            {
-                "display_name": person_name,
-                "spoken_name": person_name
-            }
-        )
+        if person_name == "UNKNOWN":
 
-        spoken_name = person["spoken_name"]
+            message = "Unknown person in front of you."
 
-        message = (
-            f" {spoken_name} is in front of you."
-        )
+        else:
+
+            person = self.people.get(
+                person_name,
+                {
+                    "display_name": person_name,
+                    "spoken_name": person_name
+                }
+            )
+
+            spoken_name = person["spoken_name"]
+
+            message = f"{spoken_name} is in front of you."
 
         self.detector.speak_text(
             message,
@@ -264,8 +290,8 @@ class FaceRecognitionMode:
 
             self.last_results = []
 
-            # Allow announcement when a person
-            # enters the camera view again.
+            # Allow a new announcement when a person
+            # leaves and later enters the camera view.
             self.last_announced = None
 
             return
@@ -279,9 +305,7 @@ class FaceRecognitionMode:
                     face
                 )
 
-                name, score = self.recognize(
-                    feature
-                )
+                name, score = self.recognize(feature)
 
                 x, y, w, h = map(
                     int,
@@ -302,12 +326,16 @@ class FaceRecognitionMode:
 
         self.last_results = results
 
-        # Announce only when one face is visible.
+        # Announce only when exactly one face is visible.
         if len(results) == 1:
 
-            self.announce(
-                results[0]["name"]
-            )
+            self.announce(results[0]["name"])
+
+        else:
+
+            # Wait for a clear single-person situation
+            # before announcing again.
+            self.last_announced = None
 
     # =====================================
     # Draw results
