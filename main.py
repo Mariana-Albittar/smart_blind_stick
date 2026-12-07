@@ -1,7 +1,9 @@
-# main.py 
+# main.py
+import os
 import time
 import traceback
 import serial
+from serial.tools import list_ports
 from utils.detector import ObjectDetector
 from utils.reader_mode import ReaderMode
 
@@ -16,11 +18,24 @@ START_MODE = 'detector'        # 'detector' أو 'reader'
 READ_INTERVAL_SEC = 30         # بوضع القراءة: كل كم ثانية يلتقط تلقائياً
 
 
+def resolve_serial_port(preferred_port):
+    if os.name == 'nt':
+        ports = list(list_ports.comports())
+        for p in ports:
+            desc = (p.description or "").lower()
+            if "arduino" in desc or "ch340" in desc or "usb serial" in desc or "acm" in desc:
+                return p.device
+        if ports:
+            return ports[0].device
+    return preferred_port
+
+
 def connect_arduino(port, baud):
+    target_port = resolve_serial_port(port)
     try:
-        ser = serial.Serial(port, baud, timeout=0.05)
+        ser = serial.Serial(target_port, baud, timeout=0.05)
         time.sleep(2)
-        print(f"[✓] تم الاتصال بالأردوينو على {port}")
+        print(f"[✓] تم الاتصال بالأردوينو على {target_port}")
         return ser
     except serial.SerialException as e:
         print(f"[!] تعذر الاتصال بالأردوينو ({e}). سيعمل البرنامج بدون ربط تسلسلي.")
@@ -39,6 +54,16 @@ def set_face_recognition(detector, enabled: bool):
     elif hasattr(detector, "set_face_recognition"):
         detector.set_face_recognition(enabled)
     print(f"[Face Recognition]: {'مفعّل (ON)' if enabled else 'متوقف (OFF)'}")
+
+
+def set_pothole_detection(detector, enabled: bool):
+    if hasattr(detector, "pothole_enabled"):
+        detector.pothole_enabled = enabled
+    elif hasattr(detector, "enable_pothole_detection"):
+        detector.enable_pothole_detection = enabled
+    elif hasattr(detector, "set_pothole_enabled"):
+        detector.set_pothole_enabled(enabled)
+    print(f"[Pothole]: {'مفعّل (ON)' if enabled else 'متوقف (OFF)'}")
 
 
 def main():
@@ -78,10 +103,10 @@ def main():
 
                     elif msg == "POTHOLE_ON":
                         pothole_enabled = True
-                        print("[Pothole]: مفعّل (ON)")
+                        set_pothole_detection(detector, True)
                     elif msg == "POTHOLE_OFF":
                         pothole_enabled = False
-                        print("[Pothole]: متوقف (OFF)")
+                        set_pothole_detection(detector, False)
 
             # 2. جلب إطار من الكاميرا ومعالجته
             ret, frame, depth_array = detector.get_frame()
