@@ -3,6 +3,7 @@ import os
 import platform
 import time
 import traceback
+from pathlib import Path
 
 import cv2
 import serial
@@ -19,6 +20,8 @@ from utils.reader_mode import ReaderMode
 IS_WINDOWS = platform.system() == "Windows"
 IS_LINUX = platform.system() == "Linux"
 
+BASE_DIR = Path(__file__).resolve().parent
+
 if IS_WINDOWS:
     os.environ["OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS"] = "0"
 
@@ -30,18 +33,27 @@ if IS_WINDOWS:
 SERIAL_PORT = None
 BAUD_RATE = 9600
 
-COLOR_CAM_INDEX = 0
+# Camera settings
+COLOR_CAM_INDEX = 1
 USE_DEPTH = False
 
+# CPU performance settings
 YOLO_IMGSZ = 416 if IS_LINUX else 640
 OCR_MAX_WIDTH = 480 if IS_LINUX else 800
 
+# OCR languages
 OCR_LANGUAGES = ('en',) if IS_LINUX else ('ar', 'en')
 
+# Speaker volume: 0.0 to 1.0
+SPEAKER_VOLUME = 0.65
+
+# Display settings
 HEADLESS_MODE = False
 
+# Initial mode
 START_MODE = 'detector'
 
+# Keyboard controls
 DETECTOR_KEY = '1'
 READER_KEY = '2'
 FACE_KEY = '3'
@@ -49,6 +61,7 @@ FACE_KEY = '3'
 CAPTURE_KEY = 'r'
 LANG_TOGGLE_KEY = 'l'
 
+# OCR settings
 READ_INTERVAL_SEC = 30
 
 
@@ -86,13 +99,13 @@ def connect_arduino(port, baud):
 
         time.sleep(2)
 
-        print(f"[✓] تم الربط بنجاح مع الأردوينو على المنفذ {port}")
+        print(f"[✓] Arduino connected successfully on {port}")
 
         return ser
 
     except serial.SerialException as e:
 
-        print(f"[!] تحذير: تعذر الاتصال بالأردوينو على {port} ({e}).")
+        print(f"[!] Warning: Could not connect to Arduino on {port}: {e}")
 
         return None
 
@@ -103,10 +116,7 @@ def connect_arduino(port, baud):
 
 def main():
 
-    global HEADLESS_MODE
-
     print("Starting Smart Blind Stick (CPU Mode)...")
-    
 
     ser = None
     detector = None
@@ -114,6 +124,9 @@ def main():
     face_mode = None
 
     current_mode = None
+
+    # Use a local variable to avoid scope problems.
+    headless_mode = HEADLESS_MODE
 
     try:
 
@@ -135,6 +148,7 @@ def main():
             use_depth=USE_DEPTH,
             imgsz=YOLO_IMGSZ,
             use_gpu=False,
+            speaker_volume=SPEAKER_VOLUME,
         )
 
 
@@ -155,7 +169,8 @@ def main():
         # 4. Face Recognition
         # ----------------------------------
 
-        # Loaded only when entering face recognition mode.
+        # Face recognition is initialized only
+        # when entering face recognition mode.
         face_mode = None
 
 
@@ -173,6 +188,7 @@ def main():
             # Stop OCR if it was active.
             if reader.active:
                 reader.stop()
+
 
             # ----------------------------------
             # DETECTOR MODE
@@ -224,8 +240,12 @@ def main():
 
                         face_mode = FaceRecognitionMode(
                             detector,
-                            model_dir="models/face_recognition",
-                            database_path="data/known_faces.json",
+                            model_dir=(
+                                BASE_DIR / "models" / "face_recognition"
+                            ),
+                            database_path=(
+                                BASE_DIR / "data" / "known_faces.json"
+                            ),
                             threshold=0.363,
                             process_every_n_frames=3,
                             announce_cooldown=3,
@@ -239,7 +259,9 @@ def main():
 
                 except Exception as e:
 
-                    print(f"[!] Face Recognition initialization failed: {e}")
+                    print(
+                        f"[!] Face Recognition initialization failed: {e}"
+                    )
 
                     current_mode = 'detector'
 
@@ -276,6 +298,7 @@ def main():
 
                     print(f"[Arduino]: {arduino_msg}")
 
+                    # Capture text
                     if arduino_msg == "CAPTURE":
 
                         switch_mode('reader')
@@ -284,11 +307,13 @@ def main():
                             reader.capture_now()
 
 
+                    # Return to object detection
                     elif arduino_msg == "MODE:HAZARD_DETECTION":
 
                         switch_mode('detector')
 
 
+                    # Enter face recognition
                     elif arduino_msg == "MODE:FACE_RECOGNITION":
 
                         switch_mode('face')
@@ -353,7 +378,7 @@ def main():
             # 4. Display
             # ----------------------------------
 
-            if not HEADLESS_MODE:
+            if not headless_mode:
 
                 try:
 
@@ -369,7 +394,7 @@ def main():
                     )
 
                     key = 255
-                    HEADLESS_MODE = True
+                    headless_mode = True
 
 
                 # ----------------------------------
@@ -456,7 +481,7 @@ def main():
 
             detector.release()
 
-        if not HEADLESS_MODE:
+        if not headless_mode:
 
             try:
 
