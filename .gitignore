@@ -222,3 +222,4 @@ __marimo__/
 # Personal face images and face database
 face_dataset/
 data/known_faces.json
+temp_speech.mp3
